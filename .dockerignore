@@ -1,0 +1,30 @@
+.git/
+
+# Python
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+backend/.venv/
+backend/.pytest_cache/
+backend/.ruff_cache/
+backend/.coverage
+backend/htmlcov/
+backend/openapi.json
+backend/frontend_build/
+
+# Node / frontend (built fresh in the frontend-build stage)
+**/node_modules/
+frontend/.svelte-kit/
+frontend/build/
+frontend/.vite/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# Editors / OS / misc
+.DS_Store
+.claude/
+.playwright-mcp/
+docs/

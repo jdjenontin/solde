@@ -1,0 +1,81 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-solde}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-solde}
+      POSTGRES_DB: ${POSTGRES_DB:-solde}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # PG 18 images keep PGDATA under /var/lib/postgresql/<major>/docker, so the
+      # volume mounts one level up. A new major gets a new volume: dump the old
+      # one (`just backup`), bring this up, `just restore` — the old volume stays
+      # untouched as the rollback.
+      - solde_pg18_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-solde} -d ${POSTGRES_DB:-solde}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Only the variables listed here reach the app: .env is read by compose for
+    # substitution, but it is not copied into the image (.dockerignore).
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-solde}:${POSTGRES_PASSWORD:-solde}@postgres:5432/${POSTGRES_DB:-solde}
+      TIMEZONE: ${TIMEZONE:-Europe/Paris}
+      DEBUG: ${DEBUG:-false}
+      SECRET_KEY: ${SECRET_KEY}
+      SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-solde_session}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      SESSION_MAX_AGE_DAYS: ${SESSION_MAX_AGE_DAYS:-30}
+      AUTO_POST_INTERVAL_MINUTES: ${AUTO_POST_INTERVAL_MINUTES:-60}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # DATA-4 — daily `pg_dump -Fc` into ./backups with BACKUP_KEEP_DAYS rotation
+  # (default 30). Opt-in: `docker compose --profile backup up -d`. Restore with
+  # `just restore backups/solde-<stamp>.dump`.
+  backup:
+    image: postgres:18-alpine
+    profiles: ["backup"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-solde}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-solde}
+      PGDATABASE: ${POSTGRES_DB:-solde}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          out="/backups/solde-$$(date +%Y%m%d-%H%M%S).dump"
+          if pg_dump -Fc > "$$out.part"; then
+            mv "$$out.part" "$$out"; echo "backup: $$out"
+            psql -qc "INSERT INTO backup_runs (filename, size_bytes) VALUES ('$$(basename "$$out")', $$(wc -c < "$$out"))" || true
+          else rm -f "$$out.part"; echo "backup FAILED" >&2; fi
+          find /backups -maxdepth 1 -name 'solde-*.dump' -mtime +"$$BACKUP_KEEP_DAYS" -delete
+          sleep 86400
+        done
+
+volumes:
+  solde_pg18_data:

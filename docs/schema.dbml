@@ -1,0 +1,533 @@
+// =====================================================================
+// Solde — database schema  |  DBML  |  PostgreSQL 18
+//
+// As built: every table below exists, created by the SQLModel classes in
+// backend/app/models/ and the migrations in backend/migrations/versions/
+// (history at the end of this file). Narrative and invariants:
+// docs/data-model.md. When the code and this file disagree, the code wins;
+// fix this file in the same change.
+//
+// The two classification axes are UNIFIED:
+//   - ONE entity `categories` is both analytics bucket AND budget
+//     envelope. `tags` cover orthogonal slicing.
+//   - A SAVINGS GOAL is a category with a target: no virtual accounts.
+//   - PAYEE is a lean table matched or auto-created on import (bank
+//     strings don't match themselves); transactions carry a nullable payee_id.
+//
+// NON-NEGOTIABLE CONVENTIONS:
+//   - Money = INTEGER CENTIMES, signed. Never floating point.
+//   - Sign: amount POSITIVE = inflow to the row's account, NEGATIVE = outflow.
+//   - Balances, budget figures, goal progress, loan schedules are DERIVED.
+//   - Every user-owned row carries user_id.
+//
+// ACCOUNTS vs CATEGORIES (the envelope mental model):
+//   - accounts   = WHERE money is (cash / checking / savings / loan …)
+//   - categories = WHAT money is for (envelopes you fund and spend from)
+//   - on_budget accounts feed Ready-to-Assign; all active accounts feed net worth.
+// =====================================================================
+
+Project solde {
+  database_type: 'PostgreSQL'
+  Note: '''
+    Solde — self-hosted personal finance, EUR, French-first.
+    Unified category/envelope budgeting; goals are categories with a
+    target. CSV/OFX import with dedup. Money = integer centimes.
+  '''
+}
+
+// ============================= ENUMS =============================
+
+Enum user_role {
+  ADMIN
+  MEMBER
+}
+
+Enum account_type {
+  CASH
+  CHECKING
+  SAVINGS
+  CREDIT_CARD
+  LOAN
+  INVESTMENT
+  RECEIVABLE  [note: 'money someone owes the user; excluded from "Argent réel" (net worth minus receivables)']
+  OTHER
+}
+
+Enum transaction_type {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+Enum transaction_status {
+  PENDING
+  CLEARED
+  RECONCILED
+}
+
+Enum category_type {
+  INCOME
+  EXPENSE   // spending categories AND savings-goal categories
+}
+
+Enum goal_status {
+  ACTIVE
+  COMPLETED
+  ARCHIVED
+}
+
+// ======================= IDENTITY =============================
+
+Table users {
+  id            uuid [pk]
+  email         text [not null, unique]
+  password_hash text [not null]
+  display_name  text
+  role          user_role [not null, default: 'MEMBER']
+  base_currency text [not null, default: 'EUR']
+  locale        text [not null, default: 'fr-FR']
+  is_active     boolean [not null, default: true]
+  notification_preferences jsonb [not null, default: '{}', note: '{disabled_kinds, bill_due_days}']
+  created_at    timestamptz [not null, default: `now()`]
+  updated_at    timestamptz [not null, default: `now()`]
+}
+
+// ======================= ACCOUNTS =============================
+
+Table accounts {
+  id              uuid [pk]
+  user_id         uuid [not null, ref: > users.id]
+  name            text [not null]
+  type            account_type [not null]
+  account_number  text [note: 'bank-provided, if available']
+  currency        text [not null, default: 'EUR']
+  opening_balance bigint [not null, default: 0, note: 'centimes; the only stored balance anchor']
+  opening_date    date [not null]
+  is_liability    boolean [not null, default: false, note: 'true for CREDIT_CARD / LOAN: the balance is owed, so it is ≤ 0']
+  on_budget       boolean [not null, default: true, note: 'true = its cash is assignable to envelopes; false = tracked for net worth only (e.g. INVESTMENT, LOAN)']
+  is_active       boolean [not null, default: true]
+  description     text
+  created_at      timestamptz [not null, default: `now()`]
+  updated_at      timestamptz [not null, default: `now()`]
+
+  Indexes { user_id }
+  Note: 'balance(t) = opening_balance + SUM(amount WHERE date ≤ t), or, from the latest valuation V ≤ t, V.value + SUM(amount WHERE V.date < date ≤ t). Net worth = all active accounts; Ready-to-Assign = on_budget accounts only.'
+}
+
+// =============== CATEGORIES (= envelopes) =====================
+
+// One entity, three jobs: analytics bucket, monthly budget envelope,
+// and (with a savings_goals row) a savings goal.
+Table categories {
+  id               uuid [pk]
+  user_id          uuid [not null, ref: > users.id]
+  parent_id        uuid [ref: > categories.id, note: 'NULL = top-level group (used for report rollups)']
+  name             text [not null]
+  type             category_type [not null]
+  rollover_enabled boolean [not null, default: false, note: 'carry unspent/overspent available into next month']
+  icon             text
+  color            text
+  sort_order       int [not null, default: 0]
+  exclude_from_budget boolean [not null, default: false, note: 'CAT-7: omit from envelope activity & assignment; its spending flows through Ready-to-Assign like income']
+  system_kind      text [note: "ACC-6: NULL for user categories; 'ADJUSTMENT' for the one Solde manages (created lazily, exclude_from_budget = true, exempt from the category-type check, cannot be deleted/archived/re-parented/un-excluded)"]
+  is_archived      boolean [not null, default: false]
+  created_at       timestamptz [not null, default: `now()`]
+  updated_at       timestamptz [not null, default: `now()`]
+
+  Indexes {
+    user_id
+    (user_id, system_kind) [unique, note: 'PARTIAL: WHERE system_kind IS NOT NULL — one system category of each kind per user']
+  }
+}
+
+// One planned amount per category per month. Activity & available derived.
+Table category_allocations {
+  id              uuid [pk]
+  user_id         uuid [not null, ref: > users.id]
+  category_id     uuid [not null, ref: > categories.id]
+  month           date [not null, note: 'first day of the budget month, e.g. 2026-07-01']
+  assigned_amount bigint [not null, default: 0, note: 'centimes; the ONLY stored budget number']
+  created_at      timestamptz [not null, default: `now()`]
+  updated_at      timestamptz [not null, default: `now()`]
+
+  Indexes { (category_id, month) [unique] }
+  Note: 'activity(cat,month)=SUM of split/txn amounts for that category in that month; available=(rollover?prev:0)+assigned+activity.'
+}
+
+// A goal is a category with a target. Progress = the category's
+// accumulated available balance (derived). No account, no virtual money.
+Table savings_goals {
+  id            uuid [pk]
+  user_id       uuid [not null, ref: > users.id]
+  category_id   uuid [not null, ref: - categories.id, note: '1:1 — the category that IS this goal']
+  target_amount bigint [not null, note: 'centimes']
+  target_date   date
+  status        goal_status [not null, default: 'ACTIVE']
+  created_at    timestamptz [not null, default: `now()`]
+  updated_at    timestamptz [not null, default: `now()`]
+
+  Indexes { user_id }
+  Note: 'Name lives on the category. Progress = accumulated available of category_id. Funding = monthly allocations; spending = EXPENSE txns on the category.'
+}
+
+// ======================= PAYEES ===============================
+
+// Frictionless by design: autocomplete get-or-create (no "create payee"
+// step), auto-created on import from the cleaned bank string, always
+// optional on a transaction, and default_category auto-learned.
+// The raw bank string is kept on transactions.original_description.
+Table payees {
+  id                  uuid [pk]
+  user_id             uuid [not null, ref: > users.id]
+  name                text [not null, note: 'canonical display name, e.g. "E.Leclerc"']
+  default_category_id uuid [ref: > categories.id, note: 'auto-learned; pre-filled on entry/import, always overridable']
+  created_at          timestamptz [not null, default: `now()`]
+  updated_at          timestamptz [not null, default: `now()`]
+
+  Indexes { (user_id, name) [unique] }
+}
+
+// ======================= LEDGER ===============================
+
+Table transactions {
+  id                   uuid [pk]
+  user_id              uuid [not null, ref: > users.id]
+  account_id           uuid [not null, ref: > accounts.id]
+  date                 date [not null, note: 'accounting date; decides the budget month']
+  amount               bigint [not null, note: 'centimes, signed (inflow +)']
+  type                 transaction_type [not null]
+  status               transaction_status [not null, default: 'CLEARED']
+
+  category_id          uuid [ref: > categories.id, note: 'NULL if split, or if type = TRANSFER']
+  is_split             boolean [not null, default: false]
+
+  transfer_group_id    uuid [note: 'links the two legs of a TRANSFER; NULL otherwise']
+
+  payee_id             uuid [ref: > payees.id, note: 'nullable; autocomplete get-or-create, auto-created on import. One-offs may be NULL.']
+  description          text
+  note                 text [note: 'free-form user memo']
+
+  original_description text [note: 'raw bank string as imported']
+  external_id          text [note: 'OFX FITID — dedup key when present']
+  fingerprint          text [note: 'hash(account+date+amount+normalised desc); computed for ALL transactions (manual + imported) so hand-entered rows are dedup/match candidates']
+  import_batch_id      uuid [note: 'stamp shared by all rows of one import run; enables one-shot undo. NULL for manual entry. No table.']
+  scheduled_id         uuid [ref: > scheduled_transactions.id, note: 'the schedule that generated this occurrence; NULL for normal txns']
+  reconciliation_id    uuid [ref: > reconciliations.id, note: 'the statement close that locked this row; NULL for open rows and rows reconciled by hand']
+
+  created_at           timestamptz [not null, default: `now()`]
+  updated_at           timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (account_id, date)
+    (user_id, date)
+    (account_id, external_id) [unique, note: 'PARTIAL: WHERE external_id IS NOT NULL']
+    fingerprint
+    transfer_group_id
+    category_id
+    payee_id
+    (scheduled_id, date) [unique, note: 'PARTIAL: WHERE scheduled_id IS NOT NULL — an occurrence posts at most once']
+    reconciliation_id
+  }
+}
+
+Table transaction_splits {
+  id             uuid [pk]
+  transaction_id uuid [not null, ref: > transactions.id]
+  category_id    uuid [not null, ref: > categories.id]
+  amount         bigint [not null, note: 'centimes, signed; split lines must sum to the parent amount']
+  note           text
+
+  Indexes {
+    transaction_id
+    category_id
+  }
+}
+
+// ===================== TAGS (orthogonal axis) =================
+
+Table tags {
+  id         uuid [pk]
+  user_id    uuid [not null, ref: > users.id]
+  name       text [not null]
+  color      text
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes { (user_id, name) [unique] }
+}
+
+Table transaction_tags {
+  transaction_id uuid [not null, ref: > transactions.id]
+  tag_id         uuid [not null, ref: > tags.id]
+
+  Indexes {
+    (transaction_id, tag_id) [pk]
+    tag_id
+  }
+}
+
+// ========================= IMPORT =============================
+//
+// One transient table (import_drafts, below) holds an uncommitted preview.
+// Everything a *committed* import needs lives on `transactions`:
+//   - external_id         -> OFX FITID dedup  (partial-unique index)
+//   - fingerprint          -> dedup (manual + CSV)   (indexed)
+//   - import_batch_id      -> shared stamp per run, for one-shot undo
+// CSV column mappings are auto-detected per upload, not stored. Import
+// history is derived by grouping transactions.import_batch_id.
+
+Table import_drafts {
+  id         uuid [pk, note: 'the batch_id the preview hands out']
+  user_id    uuid [not null, ref: > users.id]
+  account_id uuid [not null, ref: > accounts.id]
+  format     text [not null, note: "'OFX' | 'CSV'"]
+  rows       jsonb [not null, note: 'the classified rows (services.import_dedup.ClassifiedRow)']
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    user_id
+  }
+  Note: 'An import preview awaiting confirmation — transient, never ledger data. Expires after 45 minutes (swept on the next preview); the commit deletes it in the same unit of work, under a row lock, so a replayed commit 404s. In the database rather than process memory (2026-10, migration b1e7c3d9a402) because FastAPI Cloud autoscales and scales to zero: preview and commit can land on different instances. Not exported.'
+}
+
+// ========================= ATTENTION & HOUSEKEEPING ===================
+
+Table notifications {
+  id           uuid [pk]
+  user_id      uuid [not null, ref: > users.id]
+  kind         text [not null, note: 'insight kinds + BILL_DUE | GOAL_REACHED']
+  subject_key  text [not null, note: 'the insight id, bill:<schedule>:<date>, goal:<id>']
+  period       date [not null, note: 'the month, the due date, or 2000-01-01 for once-ever signals']
+  payload      jsonb [not null, note: 'figures only — the report row it was made from']
+  created_at   timestamptz [not null, default: `now()`]
+  read_at      timestamptz
+  dismissed_at timestamptz
+
+  Indexes {
+    (user_id, kind, subject_key, period) [unique, name: 'uq_notifications_user_key']
+    (user_id, read_at)
+  }
+  Note: 'NOTIF-1. The persisted, dismissable copy of computed signals; generated on GET /notifications and by the background sweep, INSERT … ON CONFLICT DO NOTHING, so a dismissal is permanent. Not exported.'
+}
+
+Table attachment_blobs {
+  sha256     text [pk]
+  content    bytea [not null]
+  size_bytes int [not null]
+  created_at timestamptz [not null, default: `now()`]
+  Note: 'TXN-9 bytes, content-addressed. In Postgres, not on disk: FastAPI Cloud has no persistent filesystem, and pg_dump then backs receipts up with their rows. An orphan is deleted in the unit of work that orphaned it.'
+}
+
+Table attachments {
+  id             uuid [pk]
+  user_id        uuid [not null, ref: > users.id]
+  transaction_id uuid [not null, ref: > transactions.id, note: 'ON DELETE CASCADE']
+  filename       text [not null]
+  content_type   text [not null, note: 'sniffed: image/jpeg|png|webp, application/pdf']
+  size_bytes     int [not null, note: '≤ 10 MiB']
+  sha256         text [not null, ref: > attachment_blobs.sha256]
+  created_at     timestamptz [not null, default: `now()`]
+
+  Indexes {
+    transaction_id
+    (user_id, sha256)
+  }
+}
+
+Table saved_searches {
+  id         uuid [pk]
+  user_id    uuid [not null, ref: > users.id]
+  name       text [not null]
+  filters    jsonb [not null, note: 'GET /transactions params, validated against TransactionFilters at write']
+  sort_order int [not null, default: 0]
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (user_id, name) [unique]
+  }
+}
+
+Table backup_runs {
+  id          uuid [pk, default: `gen_random_uuid()`]
+  finished_at timestamptz [not null, default: `now()`]
+  filename    text [not null]
+  size_bytes  bigint [not null]
+  Note: 'DATA-4. Instance-wide (no user_id); written by scripts/backup.sh and the compose sidecar after each dump, read by GET /system/backup. Excluded from the backup round-trip comparison.'
+}
+
+// ======================= AUTOMATION ===========================
+// Recurring detection and the insights feed are computed from the ledger;
+// only the "stop suggesting this" answer needs storing.
+
+Table scheduled_transactions {
+  id            uuid [pk]
+  user_id       uuid [not null, ref: > users.id]
+  account_id    uuid [not null, ref: > accounts.id]
+  amount        bigint [not null, note: 'signed centimes']
+  type          transaction_type [not null]
+  category_id   uuid [ref: > categories.id]
+  payee_id      uuid [ref: > payees.id]
+  description   text
+  rrule         text [not null, note: 'RFC 5545 RRULE, e.g. FREQ=MONTHLY;BYMONTHDAY=-1 (last day). End via UNTIL/COUNT.']
+  dtstart       date [not null, note: 'anchor date the RRULE is relative to']
+  next_due_date date [note: 'cached next occurrence (indexed); NULL once exhausted/paused']
+  auto_post     boolean [not null, default: false, note: 'false = prompt-to-confirm (default); true = auto-create on the due date']
+  is_active     boolean [not null, default: true, note: 'pause without deleting']
+  last_run_date date
+  created_at    timestamptz [not null, default: `now()`]
+  updated_at    timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (user_id, next_due_date)
+    (user_id, is_active)
+  }
+  Note: 'Template + schedule. Occurrences are NOT stored until posted (no phantom pending rows): /schedules/upcoming computes them from the rrule; posting or auto_post creates a real transaction stamped with scheduled_id + occurrence date, guarded by the partial unique (scheduled_id, date). Single-category (no splits). Balances derive from the generated transactions, never from the rule.'
+}
+
+Table rules {
+  id         uuid [pk]
+  user_id    uuid [not null, ref: > users.id]
+  name       text
+  priority   int [not null, default: 0, note: 'lower runs first; first matching rule wins']
+  is_active  boolean [not null, default: true]
+  conditions jsonb [not null, note: 'array of {field: PAYEE|DESCRIPTION|AMOUNT, op: CONTAINS|EQUALS|REGEX|RANGE, value}; ANDed. App validates shape.']
+  actions    jsonb [not null, note: '{set_category_id?, add_tag_ids?[], set_payee_id?, exclude?}']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes { (user_id, priority) }
+  Note: 'RULE-1/2. Applied on import (pre-preview) and on manual entry; retroactive run is an explicit action.'
+}
+
+Table payee_aliases {
+  id         uuid [pk]
+  user_id    uuid [not null, ref: > users.id]
+  payee_id   uuid [not null, ref: > payees.id, note: 'ON DELETE CASCADE']
+  pattern    text [not null, note: 'stored ALREADY NORMALISED (uppercase, accents + digit runs stripped) because that is the form the incoming description is matched in, e.g. "LECLERC"']
+  match_type text [not null, default: 'CONTAINS', note: 'CONTAINS | EXACT']
+  source     text [not null, default: 'MANUAL', note: 'MANUAL | MERGE | IMPORT — how the alias was learned']
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (user_id, pattern) [note: 'not unique in the DB; the service refuses a pattern already mapped (422)']
+  }
+  Note: 'RULE-3: on import, a rows normalised description resolves a clean payee via these, and an alias outranks the exact payee-name guess. Longest pattern wins, so a specific alias is never shadowed by a general one; a pattern maps to one payee only (one string cannot mean two payees). A payee merge seeds an alias from the merged-away name (payee-candidate form, i.e. bank nature prefix dropped) and repoints that payees existing aliases onto the survivor, so import gets smarter over time.'
+}
+
+Table recurring_suggestion_dismissals {
+  id           uuid [pk]
+  user_id      uuid [not null, ref: > users.id]
+  signature    text [not null, note: 'hash of the detector group key: the payee id, or the normalised description when there is no payee']
+  dismissed_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (user_id, signature) [unique]
+  }
+  Note: 'REC-4. Detection is derived from the ledger on every request and has no memory of its own, so without this table a suggestion the user rejected would come back for ever. Keyed on the GROUP, not the evidence, so next months charge does not resurrect it; unique per (user_id, signature) because dismissing twice is the same no, which is what makes the endpoint idempotent. Nothing else in the app reads it — detection itself needs no schema.'
+}
+
+Table scheduled_occurrence_skips {
+  id           uuid [pk]
+  user_id      uuid [not null, ref: > users.id]
+  scheduled_id uuid [not null, ref: > scheduled_transactions.id, note: 'ON DELETE CASCADE: a skip means nothing without its schedule']
+  date         date [not null, note: 'an occurrence the rule produces; validated on write']
+  created_at   timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (scheduled_id, date) [unique]
+  }
+  Note: 'REC-6. Occurrences are computed, never stored, so setting one aside needs a row of its own. The usual case is a bill the bank import already brought in, which would otherwise be counted again (upcoming impact, forecast, bill-due notification) or auto-posted as a duplicate. A skipped occurrence is never posted (restore it first) and a posted one is never skipped. A skip at the cursor moves next_due_date past it, as posting would.'
+}
+
+// ======================= BALANCE SHEET ========================
+
+// TXN-4b — a statement close. Provenance for one-shot undo, like import_batch_id.
+Table reconciliations {
+  id                uuid [pk]
+  user_id           uuid [not null, ref: > users.id]
+  account_id        uuid [not null, ref: > accounts.id]
+  statement_date    date [not null]
+  statement_balance bigint [not null, note: 'centimes; the ending balance printed on the statement']
+  created_at        timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (account_id, statement_date) [unique]
+    user_id
+  }
+  Note: 'statement_date is strictly increasing per account (service guard). Created only when the difference is exactly zero — the row is a proof, not a draft. Undo is latest-only: its rows go back to CLEARED and reconciliation_id is cleared.'
+}
+
+// ACC-7 — user-recorded facts about accounts the ledger can't see inside.
+Table account_valuations {
+  id         uuid [pk]
+  user_id    uuid [not null, ref: > users.id]
+  account_id uuid [not null, ref: > accounts.id]
+  date       date [not null]
+  value      bigint [not null, note: 'signed centimes; market value (assets) or outstanding capital as a negative (liabilities)']
+  note       text
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (account_id, date) [unique]
+    user_id
+  }
+  Note: 'Refused on on_budget accounts (422) so the conservation identity inputs stay opening + Σ. Sign follows the account: a LOAN valuation is ≤ 0. Upsert on (account_id, date). Balance rule: with a valuation V (latest, V.date ≤ t), balance(t) = V.value + Σ amount WHERE V.date < date ≤ t; otherwise opening_balance + Σ amount WHERE date ≤ t.'
+}
+
+// ACC-8 — loan terms. Everything derived from them (schedule, payoff date, interest) is computed, never stored.
+Table loan_details {
+  account_id      uuid [pk, ref: - accounts.id]
+  user_id         uuid [not null, ref: > users.id]
+  lender          text
+  interest_rate   numeric(6,3) [not null, note: 'annual %, e.g. 4.500 — the one non-integer money-adjacent column; Decimal in code, never float']
+  term_months     int
+  monthly_payment bigint [not null, note: 'centimes, positive; the full échéance (principal + interest)']
+  original_principal bigint [note: 'NULL = the account opening balance']
+  start_date      date [not null]
+  updated_at      timestamptz [not null, default: `now()`]
+
+  Indexes { user_id }
+  Note: 'One per LOAN account; refused on any other type (422).'
+}
+
+// =====================================================================
+// INVARIANTS (enforced in the app and the DB; DBML can't express them all).
+// The list, with the reasons, is docs/data-model.md §6. In short:
+//   - SUM(transaction_splits.amount) = transactions.amount for a split row.
+//   - A TRANSFER is two rows sharing transfer_group_id, summing to zero,
+//     with category_id NULL.
+//   - Money is integer centimes; balances are never written.
+//   - Ready-to-Assign = SUM(on_budget balances) − SUM(available) over
+//     expense envelopes (the residual, NOT minus assigned).
+//   - (account_id, external_id) unique WHERE external_id IS NOT NULL;
+//     (scheduled_id, date) unique WHERE scheduled_id IS NOT NULL.
+//   - A reconciliation never moves money; valuations exist only on
+//     off-budget accounts; the ADJUSTMENT category is the only one exempt
+//     from the category-type check.
+//   - Every query is scoped by user_id.
+//
+// MIGRATION HISTORY (backend/migrations/versions/):
+//   207939b724cf  initial schema: users, accounts, categories, allocations,
+//                 goals, payees, transactions, splits, tags.
+//   b033d9b84428  transactions.import_fingerprint -> fingerprint, backfilled
+//                 for every non-transfer row so hand-entered rows are
+//                 dedup/reconcile candidates too.
+//   c14a7e0b91d2  categories.exclude_from_budget.
+//   d2b81f4c60ae  scheduled_transactions; transactions.scheduled_id + the
+//                 partial unique (scheduled_id, date).
+//   e5c3a9f10b47  rules; payee_aliases (payee_id ON DELETE CASCADE).
+//   f3b6d0c72a51  recurring_suggestion_dismissals.
+//   a7c1e3d9f201  reconciliations; transactions.reconciliation_id.
+//   b8d2f4e0a312  categories.system_kind + partial unique (user_id, system_kind).
+//   c9e3a5f1b423  account_valuations.
+//   d0f4b6a2c534  loan_details.
+//   a7c2e4f19d30  account_type gains RECEIVABLE.
+//   b1e7c3d9a402  import_drafts (previews out of process memory).
+//   c3d9e5f7a1b2  notifications, attachments + attachment_blobs,
+//                 saved_searches, backup_runs; users.notification_preferences,
+//                 payee_aliases.source, loan_details.original_principal.
+//   d4e8a2c6b913  scheduled_occurrence_skips.
+//
+// CHANGING THIS SCHEMA: edit the SQLModel class, generate the migration
+// (`just migration <name>`), hand-review it, then update this file.
+// Enum value changes are always a manual migration.
+// =====================================================================

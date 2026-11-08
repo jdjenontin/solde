@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+frontend/.svelte-kit/
+frontend/build/
+frontend/.vite/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.DS_Store
+
+# Backend generated
+backend/openapi.json
+.playwright-mcp/
+backend/frontend_build/
+.repowise/
+
+# Database dumps (just backup / the compose backup sidecar)
+backups/
+
+# Playwright (frontend/e2e)
+frontend/test-results/
+frontend/playwright-report/
+
+# Local AI / editor tooling (only the solde-dev skill and its design docs are shared)
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/solde-dev/
+.mcp.json
+/.vscode/

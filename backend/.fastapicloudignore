@@ -1,0 +1,10 @@
+# What `fastapi deploy` uploads from backend/ (on top of .gitignore rules).
+
+# The built SPA is git-ignored but is what app.frontend() serves, and FastAPI
+# Cloud doesn't build frontends: `just deploy` builds it first.
+!frontend_build/
+
+# Tracked, but not needed to run the app.
+tests/
+openapi.json
+README.md

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Solde">
+  <style>
+    /* Tab bars come in both themes: the light steps are the brand teal on
+       white, the dark ones the app's dark `--primary` / `--primary-foreground`
+       pair (bright teal never carries a white S — the contrast collapses). */
+    .tile { fill: #0F766E; }
+    .mark { stroke: #FFFFFF; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #2DD4BF; }
+      .mark { stroke: #0A2A27; }
+    }
+  </style>
+  <rect class="tile" width="32" height="32" rx="8" />
+  <path class="mark" d="M22.5 11 A6 4.3 0 1 0 16 15.3 A6 4.3 0 1 1 9.5 19.6"
+        fill="none" stroke-width="3.3" stroke-linecap="round" />
+</svg>

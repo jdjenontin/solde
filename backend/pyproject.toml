@@ -1,0 +1,50 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "Solde: self-hosted personal finance with zero-based envelope budgeting (API + server)"
+readme = "README.md"
+requires-python = ">=3.15"
+dependencies = [
+    "alembic>=1.20.1",
+    "charset-normalizer>=3.5.2",
+    # [standard]: the `fastapi` CLI (`fastapi run`, `fastapi deploy` to FastAPI
+    # Cloud), uvicorn, python-multipart and email-validator.
+    "fastapi[standard]>=0.162.0",
+    "itsdangerous>=2.2.0",
+    "ofxtools>=1.1.1",
+    "psycopg[binary]>=3.3.6",
+    "pwdlib[argon2]>=0.3.1",
+    "pydantic-settings>=2.16.1",
+    "python-dateutil>=3.0.0",
+    "sqlmodel>=0.0.48",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.2",
+]
+test = [
+    "coverage>=7.17.0",
+    "httpx2>=2.16.0",
+    "polyfactory>=3.5.0",
+    "pytest>=9.1.1",
+    "testcontainers[postgres]>=4.15.0",
+]
+
+# FastAPI Cloud (and `fastapi dev` / `fastapi run`) import the app from here.
+[tool.fastapi]
+entrypoint = "app.main:app"
+
+[tool.uv]
+default-groups = ["dev", "test"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+
+[tool.ruff.lint]
+ignore = ["B008"]  # FastAPI's Depends()-as-default is the idiomatic pattern

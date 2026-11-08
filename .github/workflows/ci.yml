@@ -1,0 +1,154 @@
+# v3.0 — CI. Four checks a PR must keep green: backend lint + tests (real
+# Postgres via testcontainers — GitHub-hosted runners ship Docker, so nothing
+# extra to wire), frontend type-check + build, the OpenAPI → TypeScript drift
+# check (`just gen-types` must be a no-op), the backup round-trip proof, and
+# the Playwright smoke over the core loop (`just e2e`: built SPA served by
+# FastAPI against a scratch Postgres, seeded via `app.seed`).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (ruff + pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - name: pytest (unit + integration, Postgres via testcontainers)
+        run: uv run pytest -q
+
+  frontend:
+    name: Frontend (svelte-check + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+
+  types-drift:
+    name: OpenAPI → TS types drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: cd backend && uv sync --frozen
+      - run: cd frontend && pnpm install --frozen-lockfile
+      - name: Regenerate schema.d.ts from the live OpenAPI document
+        # Same two commands as `just gen-types`; export_openapi only imports the
+        # app, so no database is needed.
+        env:
+          DATABASE_URL: postgresql+psycopg://unused:unused@localhost:5432/unused
+          SECRET_KEY: ci-secret-key-at-least-32-bytes-long-x
+        run: |
+          cd backend && uv run python -m app.scripts.export_openapi
+          cd ../frontend && pnpm exec openapi-typescript ../backend/openapi.json -o src/lib/api/schema.d.ts
+      - name: Fail if the committed types are stale
+        run: |
+          git diff --exit-code -- frontend/src/lib/api/schema.d.ts || {
+            echo '::error::frontend/src/lib/api/schema.d.ts is out of date — run `just gen-types` and commit the result.'
+            exit 1
+          }
+
+  backup-roundtrip:
+    name: Backup round-trip (pg_dump → pg_restore)
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+psycopg://solde:solde@localhost:5432/solde
+      SECRET_KEY: ci-secret-key-at-least-32-bytes-long-x
+      ADMIN_EMAIL: ci@example.com
+      ADMIN_PASSWORD: ci-password
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: extractions/setup-just@v4
+      - run: cd backend && uv sync --frozen
+      - name: Start Postgres, migrate, seed
+        # The scripts run pg_dump/pg_restore inside the compose `postgres`
+        # service, so the client always matches the server version.
+        run: |
+          docker compose up -d --wait postgres
+          just migrate
+          just seed
+      - name: Dump, restore into a scratch DB, compare row counts
+        run: just backup-check
+      - if: always()
+        run: docker compose down -v
+
+  e2e:
+    name: E2E smoke (Playwright)
+    runs-on: ubuntu-latest
+    env:
+      SECRET_KEY: ci-secret-key-at-least-32-bytes-long-x
+      CI: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - uses: extractions/setup-just@v4
+      - run: cd backend && uv sync --frozen
+      - run: cd frontend && pnpm install --frozen-lockfile
+      - run: cd frontend && pnpm exec playwright install --with-deps chromium
+      - run: docker compose up -d --wait postgres
+      - name: Build the SPA, seed a scratch DB, run the spec
+        # `just e2e` sets DATABASE_URL / ADMIN_* / SESSION_COOKIE_SECURE itself.
+        run: just e2e
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: frontend/playwright-report
+          retention-days: 7
+      - if: always()
+        run: docker compose down -v

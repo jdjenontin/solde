@@ -1,0 +1,232 @@
+@import 'tailwindcss';
+@import "tw-animate-css";
+@import "shadcn-svelte/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@custom-variant dark (&:is(.dark *));
+@plugin '@tailwindcss/forms';
+
+/* Solde design system (redesign 2026-10, `docs/design-system.md`).
+   Two colours carry meaning: blue = money that is available / the main action,
+   orange = a problem to fix. Everything else is ink on a cool grey ground. */
+:root {
+	--background: #F5F6F8;
+	--foreground: #111318;
+	--card: #FFFFFF;
+	--card-foreground: #111318;
+	--popover: #FFFFFF;
+	--popover-foreground: #111318;
+
+	--muted: #F1F2F5;
+	--muted-foreground: #5B6170;
+	/* secondary ink — body copy that is not the headline */
+	--subtle-foreground: #3B404C;
+	--border: #E4E6EB;
+	--border-soft: #EEF0F3;
+	--input: #DADDE4;
+
+	--primary: #2F4BDB;
+	--primary-foreground: #FFFFFF;
+	--primary-tint: #F0F3FE;
+	--primary-border: #C9D2F6;
+	--secondary: #EEF0F4;
+	--secondary-foreground: #111318;
+	--accent: #EEF0F4;
+	--accent-foreground: #111318;
+	--ring: #2F4BDB;
+
+	/* the dark hero card (À affecter, Reste à dépenser) */
+	--inverse: #111318;
+	--inverse-foreground: #FFFFFF;
+	--inverse-muted: #B7BCC8;
+	--inverse-border: #2A2F38;
+	--inverse-negative: #F5A774;
+
+	--surface-2: #FAFAFB;
+	--track: #ECEEF2;
+	--neutral-bar: #B8BEC9;
+
+	--destructive: #A8380A;
+	--destructive-foreground: #FFFFFF;
+
+	/* finance-semantic: positive = available money (blue), negative = overspend
+	   (orange), warning = heads-up (orange, drawn outlined rather than filled) */
+	--positive: #2238B8;
+	--positive-bg: #E9EDFC;
+	--negative: #A8380A;
+	--negative-strong: #C2410C;
+	--negative-bg: #FDEBDD;
+	--warning: #A8380A;
+	--warning-bg: #FDF1E8;
+	--warning-border: #F5D2BC;
+	--warning-foreground: #5E2206;
+
+	--status-pending: #3B404C;
+	--status-cleared: #111318;
+	--status-reconciled: #111318;
+
+	/* categorical chart palette — fixed slot order, never cycled or re-sorted.
+	   Validated for lightness, chroma, colour-vision separation and 3:1
+	   contrast against --card. */
+	--chart-cat-1: #0D9488;
+	--chart-cat-2: #B45309;
+	--chart-cat-3: #4338CA;
+	--chart-cat-4: #9F1239;
+	--chart-cat-5: #15803D;
+	--chart-cat-6: #7C3AED;
+	--chart-cat-7: #A16207;
+	--chart-cat-8: #0369A1;
+
+	--radius: 0.625rem;
+
+	--chart-1: oklch(0.87 0 0);
+	--chart-2: oklch(0.556 0 0);
+	--chart-3: oklch(0.439 0 0);
+	--chart-4: oklch(0.371 0 0);
+	--chart-5: oklch(0.269 0 0);
+}
+
+/* Dark is its own set of steps, chosen against the dark surface — not an
+   automatic inversion of the light ones. */
+.dark {
+	--background: #0E1014;
+	--foreground: #ECEEF2;
+	--card: #16191F;
+	--card-foreground: #ECEEF2;
+	--popover: #1B1F26;
+	--popover-foreground: #ECEEF2;
+
+	--muted: #1B1F26;
+	--muted-foreground: #9097A5;
+	--subtle-foreground: #C4C8D1;
+	--border: #2A2F38;
+	--border-soft: #222731;
+	--input: #3A404B;
+
+	--primary: #7B90FF;
+	--primary-foreground: #0E1014;
+	--primary-tint: #1A2040;
+	--primary-border: #2E3A7A;
+	--secondary: #252A33;
+	--secondary-foreground: #ECEEF2;
+	--accent: #252A33;
+	--accent-foreground: #ECEEF2;
+	--ring: #7B90FF;
+
+	--inverse: #1B1F26;
+	--inverse-foreground: #ECEEF2;
+	--inverse-muted: #9097A5;
+	--inverse-border: #2A2F38;
+	--inverse-negative: #F5A774;
+
+	--surface-2: #1B1F26;
+	--track: #252A33;
+	--neutral-bar: #4A505E;
+
+	--destructive: #F08A4B;
+	--destructive-foreground: #0E1014;
+
+	--positive: #A9B6FF;
+	--positive-bg: #1E2650;
+	--negative: #F5A774;
+	--negative-strong: #F08A4B;
+	--negative-bg: #3A2216;
+	--warning: #F5A774;
+	--warning-bg: #2A1C14;
+	--warning-border: #5A3420;
+	--warning-foreground: #FBE3D3;
+
+	--status-pending: #C4C8D1;
+	--status-cleared: #ECEEF2;
+	--status-reconciled: #ECEEF2;
+
+	--chart-cat-1: #2DD4BF;
+	--chart-cat-2: #F59E0B;
+	--chart-cat-3: #818CF8;
+	--chart-cat-4: #FB7185;
+	--chart-cat-5: #4ADE80;
+	--chart-cat-6: #A78BFA;
+	--chart-cat-7: #D6A22B;
+	--chart-cat-8: #38BDF8;
+
+	--chart-1: oklch(0.87 0 0);
+	--chart-2: oklch(0.556 0 0);
+	--chart-3: oklch(0.439 0 0);
+	--chart-4: oklch(0.371 0 0);
+	--chart-5: oklch(0.269 0 0);
+}
+
+@theme inline {
+	--font-sans: 'Geist Variable', system-ui, sans-serif;
+	--font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+	--color-subtle-foreground: var(--subtle-foreground);
+	--color-border-soft: var(--border-soft);
+	--color-primary-tint: var(--primary-tint);
+	--color-primary-border: var(--primary-border);
+	--color-inverse: var(--inverse);
+	--color-inverse-foreground: var(--inverse-foreground);
+	--color-inverse-muted: var(--inverse-muted);
+	--color-inverse-border: var(--inverse-border);
+	--color-inverse-negative: var(--inverse-negative);
+	--color-surface-2: var(--surface-2);
+	--color-track: var(--track);
+	--color-neutral-bar: var(--neutral-bar);
+	--color-negative-strong: var(--negative-strong);
+	--color-warning-border: var(--warning-border);
+	--color-warning-foreground: var(--warning-foreground);
+	--color-chart-5: var(--chart-5);
+	--color-chart-4: var(--chart-4);
+	--color-chart-3: var(--chart-3);
+	--color-chart-2: var(--chart-2);
+	--color-chart-1: var(--chart-1);
+	--color-ring: var(--ring);
+	--color-input: var(--input);
+	--color-border: var(--border);
+	--color-destructive: var(--destructive);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-accent: var(--accent);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-muted: var(--muted);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-secondary: var(--secondary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-primary: var(--primary);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-popover: var(--popover);
+	--color-card-foreground: var(--card-foreground);
+	--color-card: var(--card);
+	--color-foreground: var(--foreground);
+	--color-background: var(--background);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-positive: var(--positive);
+	--color-positive-bg: var(--positive-bg);
+	--color-negative: var(--negative);
+	--color-negative-bg: var(--negative-bg);
+	--color-warning: var(--warning);
+	--color-warning-bg: var(--warning-bg);
+	--color-status-pending: var(--status-pending);
+	--color-status-cleared: var(--status-cleared);
+	--color-status-reconciled: var(--status-reconciled);
+	--radius-sm: calc(var(--radius) * 0.6);
+	--radius-md: calc(var(--radius) * 0.8);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) * 1.4);
+	--radius-2xl: calc(var(--radius) * 1.8);
+	--radius-3xl: calc(var(--radius) * 2.2);
+	--radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+	* {
+		@apply border-border outline-ring/50;
+	}
+	body {
+		@apply bg-background text-foreground;
+		/* money everywhere lines up in columns */
+		font-variant-numeric: tabular-nums;
+	}
+	html {
+		@apply font-sans;
+	}
+}

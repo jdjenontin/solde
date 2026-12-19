@@ -3,6 +3,7 @@ from uuid import UUID
 
 from sqlmodel import Session
 
+from app.core.clock import today
 from app.core.errors import NotFoundError, UnprocessableError
 from app.models._util import utcnow
 from app.models.account import Account
@@ -68,7 +69,7 @@ def balances(
     session: Session, user: User, accounts: list[Account], *, as_of: date | None = None
 ) -> dict[UUID, dict[str, int]]:
     """The balance rule (ACC-7) — the one place a balance is derived. For an
-    account with a valuation V (the latest dated ≤ `as_of`):
+    account with a valuation V (the latest dated ≤ `as_of`, never after today):
 
         balance(t) = V.value + Σ amount where V.date < date ≤ t
 
@@ -171,6 +172,10 @@ def record_valuation(
         raise UnprocessableError(
             "Valuations are for off-budget accounts; on a budget account, record an adjustment.",
             details={"field": "account_id"},
+        )
+    if data.date > today():
+        raise UnprocessableError(
+            "A valuation cannot be dated in the future.", details={"field": "date"}
         )
     if account.is_liability and data.value > 0:
         raise UnprocessableError(

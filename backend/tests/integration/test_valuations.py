@@ -6,15 +6,17 @@ one, the plain ledger. Off-budget only, so the conservation identity's inputs
 stay `opening + Σ`.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from uuid import UUID
 
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
+from app.core.clock import today
 from app.core.security import hash_password
 from app.models.account import Account
 from app.models.user import User
+from app.models.valuation import AccountValuation
 from app.services import accounts as accounts_service
 
 
@@ -220,3 +222,47 @@ def test_valuations_are_scoped_to_the_user(client: TestClient, session: Session)
     assert client.get(f"/api/v1/accounts/{pea}/valuations").status_code == 404
     assert _value(client, pea, date="2026-04-30", value=1).status_code == 404
     assert client.delete(f"/api/v1/accounts/{pea}/valuations/{vid}").status_code == 404
+
+
+def test_a_future_valuation_is_refused(client: TestClient, session: Session) -> None:
+    _login_fresh_user(client, session, "ivan@example.com")
+    pea = _account(client)
+
+    response = _value(client, pea, date=(today() + timedelta(days=1)).isoformat(), value=1)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["details"]["field"] == "date"
+    assert _value(client, pea, date=today().isoformat(), value=1).status_code == 201
+
+
+def test_a_stored_future_valuation_does_not_move_any_balance(
+    client: TestClient, session: Session
+) -> None:
+    """Rows recorded before future dates were refused: listed, so they can be
+    deleted, but no balance starts from them until their day comes."""
+    _login_fresh_user(client, session, "judy@example.com")
+    pea = _account(client)
+    now = today()
+    later = now + timedelta(days=11)
+    _value(client, pea, date=now.isoformat(), value=53_239)
+    # Already entered, dated after the stray valuation.
+    _income(client, pea, date=(later + timedelta(days=1)).isoformat(), amount=1_000)
+    row = session.get(Account, UUID(pea))
+    session.add(AccountValuation(user_id=row.user_id, account_id=row.id, date=later, value=9_606))
+    session.commit()
+
+    read = client.get(f"/api/v1/accounts/{pea}").json()
+    assert read["balance"] == 54_239
+    assert read["latest_valuation_date"] == now.isoformat()
+
+    register = client.get("/api/v1/transactions", params={"account_id": pea}).json()
+    assert register["data"][0]["running_balance"] == 54_239
+
+    # The month-end point that covers both the stray valuation and the entry.
+    month = (later + timedelta(days=1)).strftime("%Y-%m")
+    points = client.get("/api/v1/reports/net-worth", params={"from": month, "to": month}).json()[
+        "points"
+    ]
+    assert points[-1]["net_worth"] == 54_239
+
+    assert len(client.get(f"/api/v1/accounts/{pea}/valuations").json()) == 2

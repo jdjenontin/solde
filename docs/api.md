@@ -69,7 +69,7 @@ Rules: [ledger.md](ledger.md).
 | GET / POST | `/accounts` | list with derived balances (`?active=`, `?on_budget=`, `?type=`) / create |
 | GET / PATCH | `/accounts/{id}` | one / edit; `{"is_active": false}` archives |
 | POST | `/accounts/{id}/adjustments` | `{date, amount, note?}` → one transaction on the `ADJUSTMENT` category |
-| GET / POST | `/accounts/{id}/valuations` | list / upsert `{date, value, note?}` (off-budget only, sign follows `is_liability`) |
+| GET / POST | `/accounts/{id}/valuations` | list / upsert `{date, value, note?}` (off-budget only, not in the future, sign follows `is_liability`) |
 | DELETE | `/accounts/{id}/valuations/{vid}` | remove; balances fall back |
 | GET | `/accounts/{id}/reconcile` | `?statement_date=&statement_balance=` → preview: `reconciled_balance`, `candidates` (cleared ones `suggested`), `difference`, `latest_statement_date` |
 | GET / POST | `/accounts/{id}/reconciliations` | history (newest first, `transaction_count`) / close `{statement_date, statement_balance, transaction_ids}` |

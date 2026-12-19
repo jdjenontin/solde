@@ -14,12 +14,15 @@
 		id,
 		disabled = false,
 		placeholder = 'jj/mm/aaaa',
+		max,
 		class: className
 	}: {
 		value?: string;
 		id?: string;
 		disabled?: boolean;
 		placeholder?: string;
+		/** Latest selectable day, ISO — for facts that can't be in the future. */
+		max?: string;
 		class?: string;
 	} = $props();
 
@@ -63,6 +66,7 @@
 			type="single"
 			value={calendarValue}
 			onValueChange={handleChange}
+			maxValue={max ? parseDate(max) : undefined}
 			locale="fr-FR"
 		/>
 	</Popover.Content>

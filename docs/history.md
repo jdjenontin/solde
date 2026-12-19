@@ -136,3 +136,7 @@ then start the app. The old volume is left untouched as the rollback.
 
 - **2026-11-07:** filtering the register by category matches split lines too, so the
   register and the envelope agree, and a split row shows that category's share.
+- **2026-12-19:** a valuation dated in the future no longer moves a balance. The account
+  cards started from the latest valuation whatever its date, so one mistyped entry replaced
+  today's value there, and in net worth and loan projections. Future dates are now refused
+  on entry, and one already stored is ignored until its day comes (delete it if it was a typo).

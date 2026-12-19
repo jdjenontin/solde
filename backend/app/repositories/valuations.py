@@ -3,6 +3,7 @@ from uuid import UUID
 
 from sqlmodel import select
 
+from app.core.clock import today
 from app.models.valuation import AccountValuation
 from app.repositories.base import ScopedRepository
 
@@ -25,16 +26,18 @@ class ValuationRepository(ScopedRepository[AccountValuation]):
     def list_for_accounts(
         self, user_id: UUID, account_ids: list[UUID], *, until: date | None = None
     ) -> dict[UUID, list[AccountValuation]]:
-        """Every valuation of the given accounts (dated ≤ `until`), oldest
-        first per account — the one read the net-worth replay needs."""
+        """Every valuation of the given accounts (dated ≤ `until`, and never
+        after today), oldest first per account — the one read behind every
+        balance. A valuation is a fact: one dated in the future hasn't happened,
+        so no balance, running balance or net-worth point may start from it."""
         if not account_ids:
             return {}
+        now = today()
         conditions = [
             AccountValuation.user_id == user_id,
             AccountValuation.account_id.in_(account_ids),
+            AccountValuation.date <= (now if until is None else min(until, now)),
         ]
-        if until is not None:
-            conditions.append(AccountValuation.date <= until)
         rows = self.session.exec(
             select(AccountValuation).where(*conditions).order_by(AccountValuation.date)
         ).all()
@@ -46,7 +49,7 @@ class ValuationRepository(ScopedRepository[AccountValuation]):
     def latest_before(
         self, user_id: UUID, account_ids: list[UUID], *, as_of: date | None = None
     ) -> dict[UUID, AccountValuation]:
-        """The latest valuation per account dated ≤ `as_of` (any date when
+        """The latest valuation per account dated ≤ `as_of` (today when
         `as_of` is None) — the starting point of the balance rule."""
         latest: dict[UUID, AccountValuation] = {}
         for account_id, rows in self.list_for_accounts(user_id, account_ids, until=as_of).items():

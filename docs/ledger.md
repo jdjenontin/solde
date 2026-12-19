@@ -138,11 +138,13 @@ account: a portfolio's market value, or a loan's outstanding capital stored as a
 - Refused on `on_budget` accounts (`422`), so every balance the budget sums stays
   `opening_balance + Σ amount`.
 - The sign must follow `is_liability` (`422` otherwise). One per account per date (upsert).
+- Never dated after today (`422`): a valuation is a fact. A future-dated row already stored
+  is still listed, so it can be deleted, but no balance starts from it before its date.
 - **The balance rule**, applied everywhere a balance is read (account cards, the register's
   running balance, reconciliation, loans, the net-worth replay):
 
   ```
-  balance(t) = V.value + Σ amount where V.date < date ≤ t    if a valuation V with V.date ≤ t exists (latest)
+  balance(t) = V.value + Σ amount where V.date < date ≤ t    if a valuation V with V.date ≤ min(t, today) exists (latest)
              = opening_balance + Σ amount where date ≤ t      otherwise
   ```
 

@@ -16,14 +16,13 @@ import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from dateutil.relativedelta import relativedelta
 from sqlmodel import Session
 
-from app.core.config import settings
+from app.core.clock import today
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.money import divide_centimes
 from app.models._util import utcnow
@@ -85,12 +84,6 @@ def _modal[T](values: Iterable[T]) -> T | None:
     """The most common value, ties broken by first appearance."""
     counts = Counter(values)
     return counts.most_common(1)[0][0] if counts else None
-
-
-def today() -> date:
-    """"Today" in the instance's local timezone, matching how the budget engine
-    decides what month it is (`budgets.month_of`)."""
-    return datetime.now(UTC).astimezone(ZoneInfo(settings.timezone)).date()
 
 
 def to_read(schedule: ScheduledTransaction) -> ScheduleRead:

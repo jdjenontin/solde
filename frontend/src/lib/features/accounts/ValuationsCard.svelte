@@ -11,7 +11,7 @@
 	import { api, errorMessage } from '#lib/api/client.js';
 	import type { components } from '#lib/api/schema.js';
 	import { parseAmountToCentimes } from '#lib/money.js';
-	import { formatDate } from '#lib/date.js';
+	import { formatDate, todayIso } from '#lib/date.js';
 
 	type AccountRead = components['schemas']['AccountRead'];
 	type ValuationRead = components['schemas']['ValuationRead'];
@@ -34,7 +34,7 @@
 	let saving = $state(false);
 	let deleting = $state<string | null>(null);
 
-	let date = $state(new Date().toISOString().slice(0, 10));
+	let date = $state(todayIso());
 	let valueText = $state('');
 	let note = $state('');
 
@@ -112,7 +112,7 @@
 		>
 			<div class="flex flex-col gap-1.5">
 				<Label for="valuation-date">Date</Label>
-				<DatePicker id="valuation-date" bind:value={date} />
+				<DatePicker id="valuation-date" bind:value={date} max={todayIso()} />
 			</div>
 			<div class="flex flex-col gap-1.5">
 				<Label for="valuation-value">{account.is_liability ? 'Capital restant dû' : 'Valeur'}</Label>
